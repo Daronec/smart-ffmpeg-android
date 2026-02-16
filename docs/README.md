@@ -8,23 +8,16 @@ This directory contains API documentation for the Smart FFmpeg Android native co
 
 ### Prerequisites
 
-Install Doxygen:
+Install Doxygen (see [INSTALL_DOXYGEN.md](./INSTALL_DOXYGEN.md) for detailed instructions):
 
-**Windows:**
+**Quick install (requires admin rights):**
 
-```bash
-choco install doxygen.install
+```powershell
+# Open PowerShell as Administrator
+choco install doxygen.install -y
 ```
 
-**Linux/macOS:**
-
-```bash
-# Ubuntu/Debian
-sudo apt-get install doxygen
-
-# macOS
-brew install doxygen
-```
+**Alternative:** Download from https://www.doxygen.nl/download.html
 
 ### Generate HTML Documentation
 

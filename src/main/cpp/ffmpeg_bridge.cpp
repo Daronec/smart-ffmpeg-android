@@ -395,3 +395,263 @@ Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getFFmpegVersion(
         jclass clazz) {
     return env->NewStringUTF(av_version_info());
 }
+
+
+/**
+ * @brief Helper function to report progress to Java callback
+ * 
+ * @param env JNI environment pointer
+ * @param callback Java callback object (can be NULL)
+ * @param progress Progress value (0.0 to 1.0)
+ */
+static void reportProgress(JNIEnv* env, jobject callback, float progress) {
+    if (callback == nullptr) {
+        return;
+    }
+    
+    jclass callbackClass = env->GetObjectClass(callback);
+    if (callbackClass == nullptr) {
+        LOGE("Failed to get callback class");
+        return;
+    }
+    
+    jmethodID onProgressMethod = env->GetMethodID(callbackClass, "onProgress", "(F)V");
+    if (onProgressMethod == nullptr) {
+        LOGE("Failed to find onProgress method");
+        env->DeleteLocalRef(callbackClass);
+        return;
+    }
+    
+    env->CallVoidMethod(callback, onProgressMethod, progress);
+    
+    // Check for exceptions
+    if (env->ExceptionCheck()) {
+        LOGE("Exception occurred in progress callback");
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+    
+    env->DeleteLocalRef(callbackClass);
+}
+
+/**
+ * @brief Extracts a thumbnail with progress reporting support
+ * 
+ * This is an enhanced version of extractThumbnail that reports progress
+ * through a callback interface. Progress is reported at key stages:
+ * - 0.0: Starting
+ * - 0.1: File opened
+ * - 0.2: Stream info retrieved
+ * - 0.3: Codec initialized
+ * - 0.4: Seek completed
+ * - 0.6: Frame decoded
+ * - 0.8: Color conversion completed
+ * - 1.0: Finished
+ * 
+ * @param env JNI environment pointer
+ * @param clazz Java class reference (static method)
+ * @param videoPath Path to the video file (UTF-8 encoded)
+ * @param timeMs Target timestamp in milliseconds
+ * @param width Output width in pixels (0 = use original width)
+ * @param height Output height in pixels (0 = use original height)
+ * @param progressCallback Java callback object implementing onProgress(float) method (can be NULL)
+ * 
+ * @return jbyteArray containing RGBA8888 pixel data, or NULL on error
+ * 
+ * @note Progress callback signature: void onProgress(float progress)
+ * @note Progress values are always between 0.0 and 1.0
+ * @note If callback throws exception, it will be caught and logged
+ * @note Callback can be NULL to disable progress reporting
+ * 
+ * @warning Progress callback is called from native thread
+ * @warning Callback should be thread-safe and fast
+ * 
+ * @see Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_extractThumbnail
+ * 
+ * @par Example:
+ * @code
+ * // Kotlin usage:
+ * val thumbnail = SmartFfmpegBridge.extractThumbnailWithProgress(
+ *     videoPath = "/path/to/video.mp4",
+ *     timeMs = 5000,
+ *     width = 320,
+ *     height = 180,
+ *     progressCallback = object : ThumbnailProgressCallback {
+ *         override fun onProgress(progress: Float) {
+ *             println("Progress: ${(progress * 100).toInt()}%")
+ *         }
+ *     }
+ * )
+ * @endcode
+ */
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_extractThumbnailWithProgress(
+        JNIEnv* env,
+        jclass clazz,
+        jstring videoPath,
+        jlong timeMs,
+        jint width,
+        jint height,
+        jobject progressCallback) {
+
+    const char* path = env->GetStringUTFChars(videoPath, nullptr);
+    LOGI("Extracting thumbnail with progress from: %s at %lld ms", path, (long long)timeMs);
+
+    // Report start
+    reportProgress(env, progressCallback, 0.0f);
+
+    AVFormatContext* formatContext = nullptr;
+    AVCodecContext* codecContext = nullptr;
+    AVFrame* frame = nullptr;
+    AVFrame* frameRGBA = nullptr;
+    AVPacket* packet = nullptr;
+    struct SwsContext* swsContext = nullptr;
+    jbyteArray result = nullptr;
+
+    // Open video file
+    if (avformat_open_input(&formatContext, path, nullptr, nullptr) != 0) {
+        LOGE("Could not open video file");
+        goto cleanup;
+    }
+    reportProgress(env, progressCallback, 0.1f);
+
+    // Retrieve stream information
+    if (avformat_find_stream_info(formatContext, nullptr) < 0) {
+        LOGE("Could not find stream information");
+        goto cleanup;
+    }
+    reportProgress(env, progressCallback, 0.2f);
+
+    // Find video stream
+    int videoStreamIndex = -1;
+    for (unsigned int i = 0; i < formatContext->nb_streams; i++) {
+        if (formatContext->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+            videoStreamIndex = i;
+            break;
+        }
+    }
+
+    if (videoStreamIndex == -1) {
+        LOGE("Could not find video stream");
+        goto cleanup;
+    }
+
+    // Get codec parameters
+    AVCodecParameters* codecParams = formatContext->streams[videoStreamIndex]->codecpar;
+    const AVCodec* codec = avcodec_find_decoder(codecParams->codec_id);
+    if (!codec) {
+        LOGE("Unsupported codec");
+        goto cleanup;
+    }
+
+    // Allocate codec context
+    codecContext = avcodec_alloc_context3(codec);
+    if (!codecContext) {
+        LOGE("Could not allocate codec context");
+        goto cleanup;
+    }
+
+    if (avcodec_parameters_to_context(codecContext, codecParams) < 0) {
+        LOGE("Could not copy codec parameters");
+        goto cleanup;
+    }
+
+    // Open codec
+    if (avcodec_open2(codecContext, codec, nullptr) < 0) {
+        LOGE("Could not open codec");
+        goto cleanup;
+    }
+    reportProgress(env, progressCallback, 0.3f);
+
+    // Seek to timestamp
+    int64_t timestamp = (timeMs * AV_TIME_BASE) / 1000;
+    if (av_seek_frame(formatContext, -1, timestamp, AVSEEK_FLAG_BACKWARD) < 0) {
+        LOGE("Could not seek to timestamp");
+    }
+    reportProgress(env, progressCallback, 0.4f);
+
+    // Allocate frames
+    frame = av_frame_alloc();
+    frameRGBA = av_frame_alloc();
+    packet = av_packet_alloc();
+
+    if (!frame || !frameRGBA || !packet) {
+        LOGE("Could not allocate frames");
+        goto cleanup;
+    }
+
+    // Calculate output dimensions
+    int outWidth = width > 0 ? width : codecContext->width;
+    int outHeight = height > 0 ? height : codecContext->height;
+
+    // Allocate buffer for RGBA frame
+    int numBytes = av_image_get_buffer_size(AV_PIX_FMT_RGBA, outWidth, outHeight, 1);
+    uint8_t* buffer = (uint8_t*)av_malloc(numBytes * sizeof(uint8_t));
+
+    av_image_fill_arrays(frameRGBA->data, frameRGBA->linesize, buffer,
+                         AV_PIX_FMT_RGBA, outWidth, outHeight, 1);
+
+    // Initialize SWS context for color conversion
+    swsContext = sws_getContext(
+            codecContext->width, codecContext->height, codecContext->pix_fmt,
+            outWidth, outHeight, AV_PIX_FMT_RGBA,
+            SWS_BILINEAR, nullptr, nullptr, nullptr);
+
+    if (!swsContext) {
+        LOGE("Could not initialize SWS context");
+        av_free(buffer);
+        goto cleanup;
+    }
+    reportProgress(env, progressCallback, 0.5f);
+
+    // Read frames
+    bool frameFound = false;
+    while (av_read_frame(formatContext, packet) >= 0) {
+        if (packet->stream_index == videoStreamIndex) {
+            if (avcodec_send_packet(codecContext, packet) == 0) {
+                if (avcodec_receive_frame(codecContext, frame) == 0) {
+                    reportProgress(env, progressCallback, 0.6f);
+                    
+                    // Convert to RGBA
+                    sws_scale(swsContext,
+                              frame->data, frame->linesize, 0, codecContext->height,
+                              frameRGBA->data, frameRGBA->linesize);
+                    
+                    reportProgress(env, progressCallback, 0.8f);
+
+                    // Create Java byte array
+                    result = env->NewByteArray(numBytes);
+                    env->SetByteArrayRegion(result, 0, numBytes, (jbyte*)buffer);
+
+                    frameFound = true;
+                    av_packet_unref(packet);
+                    break;
+                }
+            }
+        }
+        av_packet_unref(packet);
+    }
+
+    if (!frameFound) {
+        LOGE("Could not find frame at specified time");
+    }
+
+    av_free(buffer);
+
+cleanup:
+    if (swsContext) sws_freeContext(swsContext);
+    if (packet) av_packet_free(&packet);
+    if (frameRGBA) av_frame_free(&frameRGBA);
+    if (frame) av_frame_free(&frame);
+    if (codecContext) avcodec_free_context(&codecContext);
+    if (formatContext) avformat_close_input(&formatContext);
+    env->ReleaseStringUTFChars(videoPath, path);
+
+    // Report completion
+    if (result != nullptr) {
+        reportProgress(env, progressCallback, 1.0f);
+        LOGI("Thumbnail extraction completed successfully");
+    }
+
+    return result;
+}
