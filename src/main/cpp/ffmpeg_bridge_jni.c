@@ -1,3 +1,21 @@
+/**
+ * @file ffmpeg_bridge_jni.c
+ * @brief Extended FFmpeg JNI bridge with enhanced metadata support (C implementation)
+ * @author Smart FFmpeg Android
+ * @version 2.0
+ * @date 2026-02-16
+ * 
+ * This file provides an extended C implementation of the FFmpeg JNI bridge with
+ * additional features including:
+ * - More accurate timestamp calculation using stream time_base
+ * - Codec buffer flushing after seek operations
+ * - Enhanced metadata extraction (FPS, rotation, audio info, subtitles)
+ * - JSON-formatted metadata export
+ * - Improved error handling with detailed error messages
+ * 
+ * @note This is the C version - see ffmpeg_bridge.cpp for C++ implementation
+ */
+
 #include <jni.h>
 #include <string.h>
 #include <android/log.h>
@@ -6,13 +24,42 @@
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 
+/// Log tag for Android logging
 #define LOG_TAG "SmartFfmpegBridge"
+/// Info level logging macro
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+/// Error level logging macro
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 /**
- * Extract thumbnail from video at specified timestamp
- * JNI signature: Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_extractThumbnail
+ * @brief Extracts a thumbnail from a video file (C implementation with enhanced features)
+ * 
+ * This is an enhanced C implementation that provides more accurate seeking using
+ * stream-specific time_base and includes codec buffer flushing for better reliability.
+ * 
+ * @param env JNI environment pointer
+ * @param thiz Java object reference (instance method)
+ * @param videoPath Path to the video file (UTF-8 encoded)
+ * @param timeMs Target timestamp in milliseconds
+ * @param width Output width in pixels (0 = use original width)
+ * @param height Output height in pixels (0 = use original height)
+ * 
+ * @return jbyteArray containing RGBA8888 pixel data, or NULL on error
+ * 
+ * @note Key differences from C++ version:
+ *       - Uses stream-specific time_base for more accurate seeking
+ *       - Calls avcodec_flush_buffers() after seek
+ *       - Better handling of AVERROR(EAGAIN) during decoding
+ *       - More detailed logging
+ * 
+ * @note The returned byte array size is: width * height * 4 bytes
+ * @note Uses AVSEEK_FLAG_BACKWARD for seeking
+ * @note Uses SWS_BILINEAR for scaling
+ * 
+ * @warning This operation can be slow for large videos
+ * 
+ * @see Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoDuration
+ * @see Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoMetadata
  */
 JNIEXPORT jbyteArray JNICALL
 Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_extractThumbnail(

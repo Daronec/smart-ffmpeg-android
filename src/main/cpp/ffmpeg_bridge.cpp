@@ -1,3 +1,15 @@
+/**
+ * @file ffmpeg_bridge.cpp
+ * @brief FFmpeg JNI bridge for video thumbnail extraction and metadata retrieval
+ * @author Smart FFmpeg Android
+ * @version 1.0
+ * @date 2026-02-16
+ * 
+ * This file provides JNI interface for extracting video thumbnails and retrieving
+ * video metadata using FFmpeg library. All functions use C++ with extern "C" linkage
+ * for JNI compatibility.
+ */
+
 #include <jni.h>
 #include <string>
 #include <android/log.h>
@@ -9,10 +21,50 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+/// Log tag for Android logging
 #define LOG_TAG "SmartFFmpeg"
+/// Info level logging macro
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+/// Error level logging macro
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+/**
+ * @brief Extracts a thumbnail from a video file at specified timestamp
+ * 
+ * This function opens a video file, seeks to the specified time position,
+ * decodes a frame, and converts it to RGBA8888 format. The output can be
+ * scaled to the requested dimensions.
+ * 
+ * @param env JNI environment pointer
+ * @param clazz Java class reference (static method)
+ * @param videoPath Path to the video file (UTF-8 encoded)
+ * @param timeMs Target timestamp in milliseconds
+ * @param width Output width in pixels (0 = use original width)
+ * @param height Output height in pixels (0 = use original height)
+ * 
+ * @return jbyteArray containing RGBA8888 pixel data, or NULL on error
+ * 
+ * @note The returned byte array size is: width * height * 4 bytes
+ * @note Uses AVSEEK_FLAG_BACKWARD for seeking (finds nearest keyframe before target)
+ * @note Uses SWS_BILINEAR for scaling (good balance between speed and quality)
+ * 
+ * @warning This operation can be slow for large videos or high resolutions
+ * @warning The function may return a frame slightly before the requested time
+ * 
+ * @see Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoDuration
+ * @see Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoMetadata
+ * 
+ * @par Example:
+ * @code
+ * // Java/Kotlin usage:
+ * val thumbnail = SmartFfmpegBridge.extractThumbnail(
+ *     videoPath = "/path/to/video.mp4",
+ *     timeMs = 5000,  // 5 seconds
+ *     width = 320,
+ *     height = 180
+ * )
+ * @endcode
+ */
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_extractThumbnail(
         JNIEnv* env,
@@ -166,6 +218,36 @@ cleanup:
     return result;
 }
 
+/**
+ * @brief Retrieves the duration of a video file
+ * 
+ * This function opens a video file and reads its duration from the container
+ * metadata. This is a fast operation as it only reads the file header without
+ * decoding any frames.
+ * 
+ * @param env JNI environment pointer
+ * @param clazz Java class reference (static method)
+ * @param videoPath Path to the video file (UTF-8 encoded)
+ * 
+ * @return Duration in milliseconds, or -1 on error
+ * 
+ * @note This is a lightweight operation (no frame decoding)
+ * @note Duration is read from container metadata (formatContext->duration)
+ * @note Some video formats may not have duration information
+ * 
+ * @warning Returns -1 if file cannot be opened or duration is unavailable
+ * 
+ * @see Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoMetadata
+ * 
+ * @par Example:
+ * @code
+ * // Java/Kotlin usage:
+ * val durationMs = SmartFfmpegBridge.getVideoDuration("/path/to/video.mp4")
+ * if (durationMs > 0) {
+ *     println("Video duration: ${durationMs / 1000} seconds")
+ * }
+ * @endcode
+ */
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoDuration(
         JNIEnv* env,
@@ -187,6 +269,44 @@ Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoDuration(
     return duration;
 }
 
+/**
+ * @brief Retrieves comprehensive metadata from a video file
+ * 
+ * This function extracts video metadata including dimensions, duration, and
+ * codec information. The metadata is returned as a Java HashMap with String
+ * keys and Object values.
+ * 
+ * @param env JNI environment pointer
+ * @param clazz Java class reference (static method)
+ * @param videoPath Path to the video file (UTF-8 encoded)
+ * 
+ * @return HashMap<String, Object> containing metadata, or NULL on error
+ * 
+ * @note Returned HashMap contains the following keys:
+ *       - "width" (Integer): Video width in pixels
+ *       - "height" (Integer): Video height in pixels
+ *       - "duration" (Long): Video duration in milliseconds
+ * 
+ * @note This is a lightweight operation (no frame decoding)
+ * @note Only returns metadata for the first video stream found
+ * 
+ * @warning Returns NULL if file cannot be opened or no video stream found
+ * @warning HashMap values must be cast to appropriate types in Java/Kotlin
+ * 
+ * @see Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoDuration
+ * 
+ * @par Example:
+ * @code
+ * // Java/Kotlin usage:
+ * val metadata = SmartFfmpegBridge.getVideoMetadata("/path/to/video.mp4")
+ * if (metadata != null) {
+ *     val width = metadata["width"] as Int
+ *     val height = metadata["height"] as Int
+ *     val duration = metadata["duration"] as Long
+ *     println("Video: ${width}x${height}, ${duration}ms")
+ * }
+ * @endcode
+ */
 extern "C" JNIEXPORT jobject JNICALL
 Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoMetadata(
         JNIEnv* env,
@@ -246,6 +366,29 @@ Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getVideoMetadata(
     return result;
 }
 
+/**
+ * @brief Returns the FFmpeg library version string
+ * 
+ * This function returns the version information of the linked FFmpeg library.
+ * Useful for debugging and compatibility checking.
+ * 
+ * @param env JNI environment pointer
+ * @param clazz Java class reference (static method)
+ * 
+ * @return String containing FFmpeg version (e.g., "4.4.2-0-g58a0c9a")
+ * 
+ * @note This is a very lightweight operation
+ * @note Version string format: "major.minor.micro-build-commit"
+ * 
+ * @see av_version_info() from libavutil
+ * 
+ * @par Example:
+ * @code
+ * // Java/Kotlin usage:
+ * val version = SmartFfmpegBridge.getFFmpegVersion()
+ * println("FFmpeg version: $version")
+ * @endcode
+ */
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_smartmedia_ffmpeg_SmartFfmpegBridge_getFFmpegVersion(
         JNIEnv* env,
