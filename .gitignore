@@ -42,3 +42,6 @@ local.properties
 
 # NDK
 obj/
+
+# Doxygen generated documentation
+docs/output/

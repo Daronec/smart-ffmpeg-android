@@ -4,7 +4,7 @@
 PROJECT_NAME           = "Smart FFmpeg Android"
 PROJECT_NUMBER         = 1.0
 PROJECT_BRIEF          = "FFmpeg JNI bridge for Android video processing"
-OUTPUT_DIRECTORY       = ./docs/output
+OUTPUT_DIRECTORY       = ./output
 
 # Input configuration
 INPUT                  = ../src/main/cpp
@@ -39,7 +39,6 @@ SEARCH_INCLUDES        = YES
 
 # Diagrams
 HAVE_DOT               = NO
-CLASS_DIAGRAMS         = YES
 COLLABORATION_GRAPH    = YES
 CALL_GRAPH             = YES
 CALLER_GRAPH           = YES
